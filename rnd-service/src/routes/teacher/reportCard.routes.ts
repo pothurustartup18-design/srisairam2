@@ -6,6 +6,29 @@ import { ReportCardVerificationService } from '../../services/reportCardToken.se
 
 const router = Router();
 
+// At most N report-card builds run at once per process; the rest wait their
+// turn. Each build holds the class's attendance and inlined images in memory,
+// so letting every teacher's click run in parallel spiked the process past
+// PM2's max_memory_restart and restarted the API. Output is unaffected.
+const MAX_CONCURRENT_BUILDS = Math.max(1, Number(process.env.REPORT_CARD_MAX_CONCURRENT) || 3);
+let activeBuilds = 0;
+const waiting: Array<() => void> = [];
+
+async function withBuildSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeBuilds >= MAX_CONCURRENT_BUILDS) {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+  } else {
+    activeBuilds++;
+  }
+  try {
+    return await fn();
+  } finally {
+    const next = waiting.shift();
+    if (next) next(); // hand the slot straight to the next waiter
+    else activeBuilds--;
+  }
+}
+
 // GET /api/report-card/verify?token=...
 // Public — mirrors GET /api/receipts/verify. The QR code printed on a report
 // card resolves here; every fact shown is re-derived from the live database,
@@ -41,9 +64,8 @@ router.get('/:examId', authenticateJWT, requirePermission('results:view'), async
     const { examId } = req.params;
     const { studentId } = req.query;
 
-    const viewModel = await buildReportCardViewModel(
-      examId,
-      typeof studentId === 'string' ? studentId : undefined
+    const viewModel = await withBuildSlot(() =>
+      buildReportCardViewModel(examId, typeof studentId === 'string' ? studentId : undefined)
     );
 
     if (!viewModel) {

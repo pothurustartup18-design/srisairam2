@@ -160,7 +160,20 @@ router.get('/students', cacheResponse(300), async (req: Request, res: Response) 
     }
 
     const students = await Student.find(query).populate('classTeacher', 'name assignedClass');
-    const exams = await Exam.find({});
+    // Only the fields the totals below read; plain objects, no document hydration.
+    const exams: any[] = await Exam.find({}, { examName: 1, subjects: 1, 'studentMarks.student': 1, 'studentMarks.marks': 1 }).lean();
+
+    // One pass per exam: student id -> that student's FIRST marks row (what
+    // `studentMarks.find` used to return). Replaces a linear scan of every
+    // exam's roster for every student (students x exams x roster).
+    const firstRowByExam = exams.map((ex) => {
+      const rows = new Map<string, any>();
+      for (const sm of ex.studentMarks || []) {
+        const sid = sm.student.toString();
+        if (!rows.has(sid)) rows.set(sid, sm);
+      }
+      return rows;
+    });
 
     // Format the response specifically for the dashboard
     const formattedData = students.map((student: any) => {
@@ -169,8 +182,8 @@ router.get('/students', cacheResponse(300), async (req: Request, res: Response) 
       let totalPossible = 0;
       const examPercentages: Record<string, number> = {};
 
-      exams.forEach(ex => {
-        const sm = ex.studentMarks.find((sm: any) => sm.student.toString() === studentIdStr);
+      exams.forEach((ex, exIdx) => {
+        const sm = firstRowByExam[exIdx].get(studentIdStr);
         if (sm) {
           let exObtained = 0;
           let exPossible = 0;

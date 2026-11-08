@@ -12,6 +12,7 @@ import { audit } from '../../middlewares/audit.middleware';
 import { getS3Client, getPresignedDownloadUrl, PRESIGN_EXPIRY_2_HOURS } from '../../services/s3.service';
 import { getGradeBands, gradeFor } from '../../services/grading.service';
 import { queueTemplateNotification } from '../../config/queue';
+import { applySchemaDefaults } from '../../utils/leanDefaults';
 
 const router = Router();
 
@@ -388,7 +389,14 @@ router.patch('/:examId/status', requireRole(['admin']), audit('exam:status-chang
 // ─── GET /all — List all exams (Admin) ───────────────────────────────────────
 router.get('/all', requirePermission('results:view'), async (req: Request, res: Response) => {
   try {
-    const records = await Exam.find({}).populate('classTeacher');
+    // Plain objects instead of hydrated documents (this returns every exam with
+    // every student's marks, so hydration dominated the cost). Defaults are
+    // filled back in so older records serialize exactly as before.
+    const records: any[] = await Exam.find({}).populate('classTeacher').lean();
+    for (const r of records) {
+      applySchemaDefaults(Exam.schema, r);
+      if (r.classTeacher && typeof r.classTeacher === 'object') applySchemaDefaults(Teacher.schema, r.classTeacher);
+    }
     return res.status(200).json({ success: true, data: records });
   } catch (error: any) {
     return res.status(500).json({ success: false, error: error.message });
