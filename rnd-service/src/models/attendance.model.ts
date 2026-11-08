@@ -35,4 +35,12 @@ const AttendanceSchema: Schema = new Schema({
 // Avoid duplicate registers for same class teacher on the same date
 AttendanceSchema.index({ date: 1, classTeacher: 1 }, { unique: true });
 
+// Parent screens look a student up inside every register; without this each
+// request scanned the whole attendance collection.
+AttendanceSchema.index({ 'records.student': 1, date: -1 });
+
+// Teacher reports (defaulters, student stats) filter by classTeacher alone,
+// which the { date, classTeacher } index above cannot serve.
+AttendanceSchema.index({ classTeacher: 1, date: 1 });
+
 export const Attendance = mongoose.model<IAttendance>('Attendance', AttendanceSchema);

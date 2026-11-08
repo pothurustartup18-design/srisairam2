@@ -34,6 +34,16 @@ const tallyAttendance = (registers: Array<{ records: Array<{ student: any; statu
   return counts;
 };
 
+// Fields the attendance tallies and the working-day filter read.
+const ATTENDANCE_TALLY_FIELDS = {
+  date: 1,
+  class: 1,
+  'records.student': 1,
+  'records.status': 1,
+  'records.morningStatus': 1,
+  'records.afternoonStatus': 1,
+};
+
 // Resolve display info for a set of student ids
 const resolveStudentInfo = async (studentIds: string[]): Promise<Record<string, { name: string; admissionNo: string; cluster?: string }>> => {
   const info: Record<string, { name: string; admissionNo: string; cluster?: string }> = {};
@@ -146,11 +156,10 @@ router.post('/', requirePermission('attendance:mark'), async (req: Request, res:
       setDefaultsOnInsert: true,
     });
 
-    try {
-      await clearCache('/api/dashboard/*');
-    } catch (cacheErr) {
-      console.error('Failed to clear dashboard cache:', cacheErr);
-    }
+    // No dashboard cache clear here: the only cached dashboard views
+    // (/api/dashboard/students and /api/dashboard/fee-analytics) contain no
+    // attendance data, and clearing them on every register save forced the
+    // expensive student list to be rebuilt all day long.
 
     // Return immediate success to client for snappy (< 100ms) UI response
     res.status(201).json({
@@ -325,7 +334,10 @@ router.get('/report/defaulters', requirePermission('attendance:view'), async (re
     }
 
     let registers: Array<{ records: Array<{ student: any; status: string }> }>;
-    registers = await Attendance.find({ classTeacher: teacherId });
+    // Index-backed ({ classTeacher, date }), plain objects, only the fields
+    // used. Sorted by _id so registers (and therefore the student order in
+    // the result) come back in insertion order, as the old full scan did.
+    registers = await Attendance.find({ classTeacher: teacherId }, ATTENDANCE_TALLY_FIELDS).sort({ _id: 1 }).lean();
     registers = await filterWorkingAttendanceRegisters(registers);
 
     const counts = tallyAttendance(registers);
@@ -363,7 +375,8 @@ router.get('/student-stats', requirePermission('attendance:view'), async (req: R
 
     const stats: Record<string, number> = {};
 
-    let registers = await Attendance.find({ classTeacher: teacherId });
+    // Same query shape as /report/defaulters above (index-backed, insertion order).
+    let registers: any[] = await Attendance.find({ classTeacher: teacherId }, ATTENDANCE_TALLY_FIELDS).sort({ _id: 1 }).lean();
     registers = await filterWorkingAttendanceRegisters(registers);
     const studentRegistersCount: Record<string, { total: number; present: number }> = {};
 
@@ -406,7 +419,13 @@ router.get('/summary/student/:studentId', requireOwnStudent(), async (req: Reque
     let workingDays = 0;
     let presentDays = 0;
 
-    let records = await Attendance.find({ 'records.student': studentId });
+    // Uses the { 'records.student', date } index and returns only this
+    // student's first record per register (positional projection) — the same
+    // record `records.find` picked — instead of every classmate's.
+    let records: any[] = await Attendance.find(
+      { 'records.student': studentId },
+      { date: 1, class: 1, 'records.$': 1 }
+    ).lean();
     records = await filterWorkingAttendanceRegisters(records);
     workingDays = records.length;
     records.forEach((reg) => {
@@ -441,7 +460,14 @@ router.get('/summary/student/:studentId', requireOwnStudent(), async (req: Reque
 router.get('/history/student/:studentId', requireOwnStudent(), async (req: Request, res: Response) => {
   try {
     const { studentId } = req.params;
-    const records = await Attendance.find({ 'records.student': studentId }).sort({ date: -1 });
+    // Index-backed, only this student's record per register. `_id: -1` breaks
+    // ties between same-date registers (a student in two classes on one day)
+    // newest-first, which is the order the previous unindexed scan + sort
+    // returned them in.
+    const records: any[] = await Attendance.find(
+      { 'records.student': studentId },
+      { date: 1, 'records.$': 1 }
+    ).sort({ date: -1, _id: -1 }).lean();
     const history = records.map((reg) => {
       const rec = reg.records.find((r: any) => String(r.student) === studentId);
       return {

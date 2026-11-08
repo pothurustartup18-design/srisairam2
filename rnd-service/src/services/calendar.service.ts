@@ -53,8 +53,20 @@ export async function isDateWorkingDay(date: Date | string, className?: string):
  * Filters an array of attendance registers to exclude registers that fall on
  * non-working Sundays or declared holidays, automatically protecting report cards
  * and attendance % from retroactive holidays.
+ *
+ * `calendarCache` is optional and per-request: callers that filter many
+ * register sets in one go (a whole-class report card filters one set per
+ * student) pass the same Map so an identical date-range lookup runs once
+ * instead of once per student. The query itself is unchanged, so results are
+ * identical with or without the cache.
  */
-export async function filterWorkingAttendanceRegisters(registers: any[], className?: string): Promise<any[]> {
+export type CalendarLookupCache = Map<string, Promise<any[]>>;
+
+export async function filterWorkingAttendanceRegisters(
+  registers: any[],
+  className?: string,
+  calendarCache?: CalendarLookupCache
+): Promise<any[]> {
   if (!registers || registers.length === 0) return [];
 
   const dates = registers.map(r => new Date(r.date)).filter(d => !isNaN(d.getTime()));
@@ -65,13 +77,19 @@ export async function filterWorkingAttendanceRegisters(registers: any[], classNa
   minDate.setUTCHours(0, 0, 0, 0);
   maxDate.setUTCHours(23, 59, 59, 999);
 
-  const calendarItems = await AcademicCalendar.find({
-    $or: [
-      { date: { $gte: minDate, $lte: maxDate } },
-      { endDate: { $gte: minDate, $lte: maxDate } },
-      { date: { $lte: minDate }, endDate: { $gte: maxDate } }
-    ]
-  }).lean();
+  const cacheKey = `${minDate.getTime()}|${maxDate.getTime()}`;
+  let pending = calendarCache?.get(cacheKey);
+  if (!pending) {
+    pending = AcademicCalendar.find({
+      $or: [
+        { date: { $gte: minDate, $lte: maxDate } },
+        { endDate: { $gte: minDate, $lte: maxDate } },
+        { date: { $lte: minDate }, endDate: { $gte: maxDate } }
+      ]
+    }).lean().exec() as Promise<any[]>;
+    calendarCache?.set(cacheKey, pending);
+  }
+  const calendarItems = await pending;
 
   return registers.filter(reg => {
     const regDate = new Date(reg.date);
