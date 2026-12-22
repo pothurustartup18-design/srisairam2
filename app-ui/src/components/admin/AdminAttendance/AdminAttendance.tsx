@@ -409,6 +409,12 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
       : false
   );
 
+  // Registers are looked up by class teacher when one is assigned; otherwise by class,
+  // so an admin can still mark / view attendance for a class with no teacher.
+  const scopeQuery = assignedTeacher
+    ? `teacherId=${assignedTeacher._id}`
+    : `class=${encodeURIComponent(roomName)}`;
+
   const classStudents = students.filter(s =>
     s.class === selectedClass && s.section.toUpperCase() === selectedSection.toUpperCase()
   );
@@ -421,17 +427,12 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
 
   // ─── API handlers ──────────────────────────────────────────────────────────
   const loadAttendanceHistory = async () => {
-    if (!assignedTeacher) {
-      const map: Record<string, 'present' | 'absent'> = {};
-      const amMap: Record<string, 'present' | 'absent'> = {};
-      const pmMap: Record<string, 'present' | 'absent'> = {};
-      classStudents.forEach(s => { map[s.id] = 'present'; amMap[s.id] = 'present'; pmMap[s.id] = 'present'; });
-      setAttendanceMap(map); setMorningMap(amMap); setAfternoonMap(pmMap);
-      setIsAlreadyMarked(false); return;
-    }
     setLoadingHistory(true);
     try {
-      const res = await fetch(`${API_BASE}/attendance/history?teacherId=${assignedTeacher._id}&date=${attendanceDate}`);
+      const token = getAccessToken();
+      const headers: HeadersInit = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${API_BASE}/attendance/history?${scopeQuery}&date=${attendanceDate}`, { headers });
       const data = await res.json();
       if (data.success && data.data) {
         const map: Record<string, 'present' | 'absent'> = {};
@@ -476,13 +477,12 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
   useEffect(() => { loadAttendanceHistory(); }, [selectedClass, selectedSection, attendanceDate, teachers]);
 
   const loadMonthlyReport = async () => {
-    if (!assignedTeacher) { setMonthlyReport([]); return; }
     setLoadingReport(true);
     try {
       const token = getAccessToken();
       const headers: HeadersInit = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE}/attendance/report/monthly?teacherId=${assignedTeacher._id}&month=${reportMonth}`, { headers });
+      const res = await fetch(`${API_BASE}/attendance/report/monthly?${scopeQuery}&month=${reportMonth}`, { headers });
       const data = await res.json();
       if (data.success) setMonthlyReport(data.data);
     } catch { showToast('Failed to load monthly report.', 'error'); }
@@ -490,13 +490,12 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
   };
 
   const loadDefaulters = async () => {
-    if (!assignedTeacher) { setDefaulters([]); return; }
     setLoadingDefaulters(true);
     try {
       const token = getAccessToken();
       const headers: HeadersInit = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE}/attendance/report/defaulters?teacherId=${assignedTeacher._id}&threshold=${defaulterThreshold}`, { headers });
+      const res = await fetch(`${API_BASE}/attendance/report/defaulters?${scopeQuery}&threshold=${defaulterThreshold}`, { headers });
       const data = await res.json();
       if (data.success) setDefaulters(data.data);
     } catch { showToast('Failed to load defaulters.', 'error'); }
@@ -509,13 +508,12 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
   }, [viewMode, selectedClass, selectedSection, reportMonth, defaulterThreshold]);
 
   const handleDownloadMonthlyCsv = async () => {
-    if (!assignedTeacher) return;
     setDownloadingCsv(true);
     try {
       const token = getAccessToken();
       const headers: HeadersInit = {};
       if (token) headers['Authorization'] = `Bearer ${token}`;
-      const res = await fetch(`${API_BASE}/attendance/report/monthly?teacherId=${assignedTeacher._id}&month=${reportMonth}&format=csv`, { headers });
+      const res = await fetch(`${API_BASE}/attendance/report/monthly?${scopeQuery}&month=${reportMonth}&format=csv`, { headers });
       if (!res.ok) throw new Error('Download failed');
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
@@ -535,7 +533,6 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
 
   const handleSubmitAttendance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!assignedTeacher) { showToast('No teacher assigned to this class.', 'error'); return; }
     setSaving(true);
     const records = Object.keys(attendanceMap).map(sId => {
       const morningStatus = morningMap[sId] || 'present';
@@ -553,7 +550,7 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
       const res = await fetch(`${API_BASE}/attendance`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ date: attendanceDate, classTeacherId: assignedTeacher._id, class: roomName, records, sendAlerts: true }),
+        body: JSON.stringify({ date: attendanceDate, classTeacherId: assignedTeacher?._id, class: roomName, records, sendAlerts: true }),
       });
       const data = await res.json();
       if (data.success) {
@@ -824,8 +821,8 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
               {assignedTeacher ? (
                 <span className="font-bold text-slate-900 dark:text-white">{assignedTeacher.name}</span>
               ) : (
-                <span className="flex items-center gap-1 font-bold text-red text-sm">
-                  <AlertTriangle size={14} /> No teacher assigned to {roomName}
+                <span className="flex items-center gap-1 font-bold text-amber-600 text-sm">
+                  <AlertTriangle size={14} /> No class teacher for {roomName} — you can mark attendance directly as admin
                 </span>
               )}
             </div>
@@ -1317,18 +1314,7 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
       ) : viewMode === 'reports' ? (
         /* ── REPORTS VIEW ────────────────────────────────────────────────────── */
         <div className="flex flex-col gap-6">
-          {!assignedTeacher ? (
-            <DataTable card>
-              <tbody>
-                <tr>
-                  <td>
-                    <EmptyState icon={<AlertTriangle size={40} />} title={`No teacher assigned to ${roomName}`}
-                      subtitle="Reports are unavailable until a class teacher is assigned." />
-                  </td>
-                </tr>
-              </tbody>
-            </DataTable>
-          ) : (
+          {(
             <>
               {/* Monthly Report */}
               <div>
@@ -1508,7 +1494,7 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
                 </div>
               }
               footer={
-                classStudents.length > 0 && assignedTeacher && !isMarkingLocked ? (
+                classStudents.length > 0 && !isMarkingLocked ? (
                   <div className="flex items-center justify-between gap-4 px-2 py-1">
                     <div className="text-sm text-slate-500 dark:text-slate-400 dark:text-slate-500">
                       <strong className="text-slate-900 dark:text-white">{presentCount}</strong> present ·{' '}
@@ -1663,7 +1649,7 @@ const AdminAttendance: React.FC<AdminAttendanceProps> = ({
               </MobileCardList>
             )}
 
-            {classStudents.length > 0 && assignedTeacher && !isMarkingLocked && (
+            {classStudents.length > 0 && !isMarkingLocked && (
               <div className="bg-white border border-slate-200 rounded-lg shadow-card dark:bg-slate-800 dark:border-slate-700 p-4 flex flex-col gap-3">
                 <div className="text-sm text-slate-500 dark:text-slate-400">
                   <strong className="text-slate-900 dark:text-white">{presentCount}</strong> present ·{' '}
