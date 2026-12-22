@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import './AdminCollectFee.css';
 import type { StudentData } from '../../../types';
 import {
@@ -54,17 +54,26 @@ export const AdminCollectFee: React.FC<AdminCollectFeeProps> = ({
   const [receipt, setReceipt] = useState<any | null>(null);
   const [whatsappStatus, setWhatsappStatus] = useState<'sent' | 'failed' | null>(null);
 
+  // Jump to the payment step for the student the caller pre-selected (Reminders,
+  // Dashboard, Fee Analytics) exactly once. This effect depends on `students`, and
+  // the parent reloads that list right after a payment is recorded; without the
+  // guard it re-ran then and threw the user from the receipt back to the payment step.
+  const appliedInitialIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (initialStudentId) {
-      const found = students.find(s => s.id === initialStudentId || (s as any)._id === initialStudentId);
-      if (found) {
-        setSelectedStudent(found);
-        const tuition = found.feePending || 0;
-        const books = found.booksFee || 0;
-        setPaymentType(tuition > 0 ? 'school' : books > 0 ? 'books' : 'transport');
-        setPaymentAmount('');
-        setStep('payment');
-      }
+    if (!initialStudentId) {
+      appliedInitialIdRef.current = undefined;
+      return;
+    }
+    if (appliedInitialIdRef.current === initialStudentId) return;
+    const found = students.find(s => s.id === initialStudentId || (s as any)._id === initialStudentId);
+    if (found) {
+      appliedInitialIdRef.current = initialStudentId;
+      setSelectedStudent(found);
+      const tuition = found.feePending || 0;
+      const books = found.booksFee || 0;
+      setPaymentType(tuition > 0 ? 'school' : books > 0 ? 'books' : 'transport');
+      setPaymentAmount('');
+      setStep('payment');
     }
   }, [initialStudentId, students]);
 
