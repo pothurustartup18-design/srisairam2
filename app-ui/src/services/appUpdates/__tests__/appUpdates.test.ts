@@ -37,7 +37,7 @@ const nativeManifest = (over: object = {}) => ({
   releaseId: 'android-1.2.0-3',
   kind: 'native',
   channel: 'production',
-  packageId: 'com.schoolhub.app',
+  packageId: 'com.sairam.school',
   createdAt: '2026-10-18T00:00:00Z',
   releaseNotes: ['New attendance screen'],
   native: {
@@ -57,7 +57,7 @@ const webManifest = (over: object = {}) => ({
   releaseId: 'web-20261018-abc1234',
   kind: 'web',
   channel: 'production',
-  packageId: 'com.schoolhub.app',
+  packageId: 'com.sairam.school',
   createdAt: '2026-10-18T00:00:00Z',
   releaseNotes: [],
   web: { bundleId: 'web-20261018-abc1234', compatibleNativeMin: 2, compatibleNativeMax: 2, size: 900_000, checksum: 'f'.repeat(512), sessionKey: 'iv:key' },

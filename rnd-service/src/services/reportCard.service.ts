@@ -3,7 +3,7 @@ import { Exam } from '../models/exam.model';
 import { Teacher } from '../models/teacher.model';
 import { SchoolProfile } from '../models/schoolProfile.model';
 import { Attendance } from '../models/attendance.model';
-import { filterWorkingAttendanceRegisters } from './calendar.service';
+import { filterWorkingAttendanceRegisters, CalendarLookupCache } from './calendar.service';
 import { getS3Client, extractS3Key } from './s3.service';
 import { getGradeBands, gradeFor } from './grading.service';
 import { ReportCardTokenService } from './reportCardToken.service';
@@ -77,15 +77,48 @@ export interface AttendanceSummary {
   percentage: number | null;
 }
 
-async function computeAttendanceSummary(studentId: string, className?: string): Promise<AttendanceSummary> {
+// Attendance for a whole class, loaded with ONE query instead of one query per
+// student. For each student it holds the registers that contain them (the
+// same set `Attendance.find({ 'records.student': id })` returned before), and
+// for each register that student's first record (what `records.find` picked).
+interface ClassAttendanceIndex {
+  registersByStudent: Map<string, any[]>;
+  recordByRegister: Map<any, Map<string, any>>;
+}
+
+async function loadClassAttendance(studentIds: string[]): Promise<ClassAttendanceIndex> {
+  const registersByStudent = new Map<string, any[]>();
+  const recordByRegister = new Map<any, Map<string, any>>();
+  for (const id of studentIds) registersByStudent.set(id, []);
+  if (studentIds.length === 0) return { registersByStudent, recordByRegister };
+
+  const registers = await Attendance.find({ 'records.student': { $in: studentIds } }).lean();
+  for (const reg of registers as any[]) {
+    const firstRecord = new Map<string, any>();
+    for (const r of reg.records || []) {
+      const sid = String(r.student);
+      if (!firstRecord.has(sid)) firstRecord.set(sid, r);
+    }
+    recordByRegister.set(reg, firstRecord);
+    for (const sid of firstRecord.keys()) registersByStudent.get(sid)?.push(reg);
+  }
+  return { registersByStudent, recordByRegister };
+}
+
+async function computeAttendanceSummary(
+  studentId: string,
+  className: string | undefined,
+  index: ClassAttendanceIndex,
+  calendarCache: CalendarLookupCache
+): Promise<AttendanceSummary> {
   let workingDays = 0;
   let presentDays = 0;
 
-  let records = await Attendance.find({ 'records.student': studentId });
-  records = await filterWorkingAttendanceRegisters(records, className);
+  const studentRegisters = index.registersByStudent.get(studentId) || [];
+  const records = await filterWorkingAttendanceRegisters(studentRegisters, className, calendarCache);
   workingDays = records.length;
   records.forEach((reg) => {
-    const rec = reg.records.find((r: any) => String(r.student) === studentId);
+    const rec = index.recordByRegister.get(reg)?.get(studentId);
     if (rec) {
       if (rec.morningStatus || rec.afternoonStatus) {
         let dayPres = 0;
@@ -269,6 +302,12 @@ export async function buildReportCardViewModel(
     ? allStudents.filter((s: any) => String(s._id) === String(studentId))
     : allStudents;
 
+  // Loaded once for the whole request (previously re-queried per student).
+  const attendanceIndex = await loadClassAttendance(targetStudents.map((s: any) => String(s._id)));
+  const calendarCache: CalendarLookupCache = new Map();
+  const isFinalExam = examDoc.examType === 'final' || examDoc.examName.toLowerCase().includes('final');
+  const classExamsForFinal: any[] = isFinalExam ? await Exam.find({ class: examDoc.class }).lean() : [];
+
   const studentEntries: StudentReportEntry[] = await Promise.all(
     targetStudents.map(async (student: any): Promise<StudentReportEntry> => {
       const sId = String(student._id);
@@ -327,7 +366,7 @@ export async function buildReportCardViewModel(
 
       const photoDataUri = photoKey ? await resolveImageToDataUri(photoKey) : null;
 
-      const attendance = await computeAttendanceSummary(sId, studentClass);
+      const attendance = await computeAttendanceSummary(sId, studentClass, attendanceIndex, calendarCache);
 
       const token = ReportCardTokenService.generateToken({ examId, studentId: sId });
       const verificationUrl = `http://${appHost}/?report_verify_token=${token}`;
@@ -338,12 +377,8 @@ export async function buildReportCardViewModel(
       // If the current exam is a final exam, retrieve other exams' percentages for this student
       let otherExamsPerformance: OtherExamPerformance[] = [];
 
-      const isFinalExam = examDoc.examType === 'final' || examDoc.examName.toLowerCase().includes('final');
       if (isFinalExam) {
-        let classExams: any[] = [];
-        classExams = await Exam.find({ class: examDoc.class }).lean();
-
-        for (const ex of classExams) {
+        for (const ex of classExamsForFinal) {
           if (String(ex._id) === String(examDoc._id)) continue;
 
           const studentRecord = ex.studentMarks.find(

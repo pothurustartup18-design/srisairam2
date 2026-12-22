@@ -34,6 +34,16 @@ const tallyAttendance = (registers: Array<{ records: Array<{ student: any; statu
   return counts;
 };
 
+// Fields the attendance tallies and the working-day filter read.
+const ATTENDANCE_TALLY_FIELDS = {
+  date: 1,
+  class: 1,
+  'records.student': 1,
+  'records.status': 1,
+  'records.morningStatus': 1,
+  'records.afternoonStatus': 1,
+};
+
 // Resolve display info for a set of student ids
 const resolveStudentInfo = async (studentIds: string[]): Promise<Record<string, { name: string; admissionNo: string; cluster?: string }>> => {
   const info: Record<string, { name: string; admissionNo: string; cluster?: string }> = {};
@@ -58,12 +68,27 @@ const verifyDelegation = async (fromTeacherId: string, toTeacherId: string, feat
   return !!delegation;
 };
 
+// Which registers a read applies to: a class teacher's, or — for a class with no
+// teacher — the admin-marked registers of that class (?class=10-A).
+function registerScope(q: any): Record<string, unknown> | null {
+  if (q.teacherId) return { classTeacher: q.teacherId };
+  if (q.class) return { class: String(q.class), unassigned: true };
+  return null;
+}
+
 // Save or Update Attendance register
 router.post('/', requirePermission('attendance:mark'), async (req: Request, res: Response) => {
   try {
     const { date, classTeacherId, class: className, records } = req.body;
 
-    if (!date || !classTeacherId || !className || !records || !Array.isArray(records)) {
+    const userRole = (req.user as any)?.role;
+    const userId = (req.user as any)?._id;
+
+    // An admin may mark a class that has no class teacher: the register is then
+    // keyed by (date, class) instead of (date, classTeacher). Teachers always need one.
+    const isUnassigned = !classTeacherId;
+
+    if (!date || !className || !records || !Array.isArray(records) || (isUnassigned && userRole !== 'admin')) {
       return res.status(400).json({
         success: false,
         message: 'date, classTeacherId, class, and records array are required.',
@@ -72,9 +97,6 @@ router.post('/', requirePermission('attendance:mark'), async (req: Request, res:
 
     const dateStr = new Date(date).toISOString().split('T')[0];
     const parsedDate = new Date(dateStr);
-
-    const userRole = (req.user as any)?.role;
-    const userId = (req.user as any)?._id;
 
     // Enforce date lockout (same-day edits only for teachers, admins can edit past registers)
     const todayStr = new Date().toISOString().split('T')[0];
@@ -128,9 +150,12 @@ router.post('/', requirePermission('attendance:mark'), async (req: Request, res:
       afternoonStatus: r.afternoonStatus,
     }));
 
-    const filter = { date: parsedDate, classTeacher: classTeacherId };
+    const filter: any = isUnassigned
+      ? { date: parsedDate, class: className, unassigned: true }
+      : { date: parsedDate, classTeacher: classTeacherId };
     const update = {
       class: className,
+      unassigned: isUnassigned,
       records: recordsToSave,
       lastEditedBy: userId,
       lastEditedAt: new Date()
@@ -138,19 +163,18 @@ router.post('/', requirePermission('attendance:mark'), async (req: Request, res:
 
     // Fetch previous attendance state before we overwrite it
     let previousRecord: any = null;
-    previousRecord = await Attendance.findOne({ date: parsedDate, classTeacher: classTeacherId });
-    
+    previousRecord = await Attendance.findOne(filter);
+
     await Attendance.findOneAndUpdate(filter, update, {
       upsert: true,
       new: true,
       setDefaultsOnInsert: true,
     });
 
-    try {
-      await clearCache('/api/dashboard/*');
-    } catch (cacheErr) {
-      console.error('Failed to clear dashboard cache:', cacheErr);
-    }
+    // No dashboard cache clear here: the only cached dashboard views
+    // (/api/dashboard/students and /api/dashboard/fee-analytics) contain no
+    // attendance data, and clearing them on every register save forced the
+    // expensive student list to be rebuilt all day long.
 
     // Return immediate success to client for snappy (< 100ms) UI response
     res.status(201).json({
@@ -227,16 +251,17 @@ router.post('/', requirePermission('attendance:mark'), async (req: Request, res:
 // Fetch Attendance Register History for a date
 router.get('/history', requirePermission('attendance:view'), async (req: Request, res: Response) => {
   try {
-    const { teacherId, date } = req.query;
+    const { date } = req.query;
+    const scope = registerScope(req.query);
 
-    if (!teacherId || !date) {
-      return res.status(400).json({ success: false, message: 'teacherId and date are required.' });
+    if (!scope || !date) {
+      return res.status(400).json({ success: false, message: 'teacherId (or class for an unassigned class) and date are required.' });
     }
 
     const dateStr = new Date(date as string).toISOString().split('T')[0];
 
     const parsedDate = new Date(dateStr);
-    const record = await Attendance.findOne({ classTeacher: teacherId, date: parsedDate });
+    const record = await Attendance.findOne({ ...scope, date: parsedDate });
     if (!record) {
       return res.status(200).json({ success: true, data: null });
     }
@@ -252,7 +277,7 @@ router.get('/history', requirePermission('attendance:view'), async (req: Request
       success: true,
       data: {
         date: record.date.toISOString().split('T')[0],
-        classTeacherId: record.classTeacher.toString(),
+        classTeacherId: record.classTeacher ? record.classTeacher.toString() : null,
         class: record.class,
         records: formattedRecords,
       },
@@ -265,9 +290,10 @@ router.get('/history', requirePermission('attendance:view'), async (req: Request
 // Monthly attendance report for a class teacher (JSON or CSV)
 router.get('/report/monthly', requirePermission('attendance:view'), async (req: Request, res: Response) => {
   try {
-    const { teacherId, month, format } = req.query;
-    if (!teacherId || !month || !/^\d{4}-\d{2}$/.test(String(month))) {
-      return res.status(400).json({ success: false, message: 'teacherId and month (YYYY-MM) are required.' });
+    const { month, format } = req.query;
+    const scope = registerScope(req.query);
+    if (!scope || !month || !/^\d{4}-\d{2}$/.test(String(month))) {
+      return res.status(400).json({ success: false, message: 'teacherId (or class) and month (YYYY-MM) are required.' });
     }
 
     const monthStr = String(month);
@@ -276,7 +302,7 @@ router.get('/report/monthly', requirePermission('attendance:view'), async (req: 
     end.setUTCMonth(end.getUTCMonth() + 1);
 
     let registers: Array<{ records: Array<{ student: any; status: string }> }>;
-    registers = await Attendance.find({ classTeacher: teacherId, date: { $gte: start, $lt: end } });
+    registers = await Attendance.find({ ...scope, date: { $gte: start, $lt: end } });
     registers = await filterWorkingAttendanceRegisters(registers);
 
     const counts = tallyAttendance(registers);
@@ -318,14 +344,19 @@ router.get('/report/monthly', requirePermission('attendance:view'), async (req: 
 // Attendance defaulters (students below a percentage threshold, all-time)
 router.get('/report/defaulters', requirePermission('attendance:view'), async (req: Request, res: Response) => {
   try {
-    const { teacherId } = req.query;
+    const scope = registerScope(req.query);
     const threshold = Math.min(100, Math.max(0, Number(req.query.threshold) || 75));
-    if (!teacherId) {
-      return res.status(400).json({ success: false, message: 'teacherId is required.' });
+    if (!scope) {
+      return res.status(400).json({ success: false, message: 'teacherId (or class) is required.' });
     }
 
     let registers: Array<{ records: Array<{ student: any; status: string }> }>;
-    registers = await Attendance.find({ classTeacher: teacherId });
+    // Index-backed ({ classTeacher, date }), plain objects, only the fields
+    // used. Sorted by _id so registers (and therefore the student order in
+    // the result) come back in insertion order, as the old full scan did.
+    // `scope` is the class teacher's registers, or the admin-marked registers
+    // of a class that has no teacher.
+    registers = await Attendance.find(scope, ATTENDANCE_TALLY_FIELDS).sort({ _id: 1 }).lean();
     registers = await filterWorkingAttendanceRegisters(registers);
 
     const counts = tallyAttendance(registers);
@@ -363,7 +394,8 @@ router.get('/student-stats', requirePermission('attendance:view'), async (req: R
 
     const stats: Record<string, number> = {};
 
-    let registers = await Attendance.find({ classTeacher: teacherId });
+    // Same query shape as /report/defaulters above (index-backed, insertion order).
+    let registers: any[] = await Attendance.find({ classTeacher: teacherId }, ATTENDANCE_TALLY_FIELDS).sort({ _id: 1 }).lean();
     registers = await filterWorkingAttendanceRegisters(registers);
     const studentRegistersCount: Record<string, { total: number; present: number }> = {};
 
@@ -406,7 +438,13 @@ router.get('/summary/student/:studentId', requireOwnStudent(), async (req: Reque
     let workingDays = 0;
     let presentDays = 0;
 
-    let records = await Attendance.find({ 'records.student': studentId });
+    // Uses the { 'records.student', date } index and returns only this
+    // student's first record per register (positional projection) — the same
+    // record `records.find` picked — instead of every classmate's.
+    let records: any[] = await Attendance.find(
+      { 'records.student': studentId },
+      { date: 1, class: 1, 'records.$': 1 }
+    ).lean();
     records = await filterWorkingAttendanceRegisters(records);
     workingDays = records.length;
     records.forEach((reg) => {
@@ -441,7 +479,14 @@ router.get('/summary/student/:studentId', requireOwnStudent(), async (req: Reque
 router.get('/history/student/:studentId', requireOwnStudent(), async (req: Request, res: Response) => {
   try {
     const { studentId } = req.params;
-    const records = await Attendance.find({ 'records.student': studentId }).sort({ date: -1 });
+    // Index-backed, only this student's record per register. `_id: -1` breaks
+    // ties between same-date registers (a student in two classes on one day)
+    // newest-first, which is the order the previous unindexed scan + sort
+    // returned them in.
+    const records: any[] = await Attendance.find(
+      { 'records.student': studentId },
+      { date: 1, 'records.$': 1 }
+    ).sort({ date: -1, _id: -1 }).lean();
     const history = records.map((reg) => {
       const rec = reg.records.find((r: any) => String(r.student) === studentId);
       return {

@@ -13,4 +13,4 @@ export const RELEASE_KEY_ID = '7ec4427f4381580c';
 /** SHA-256 of the APK signing certificate (from the release keystore). */
 export const APK_SIGNING_CERT_SHA256 = '4f676eb2c29ee84a2fbd6c1764cf7919a84e62fbff5ed02a29cb3555d1942dae';
 
-export const APP_PACKAGE_ID = 'com.schoolhub.app';
+export const APP_PACKAGE_ID = 'com.sairam.school';

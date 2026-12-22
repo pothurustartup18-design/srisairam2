@@ -27,7 +27,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const PACKAGE_ID = 'com.schoolhub.app';
+const PACKAGE_ID = 'com.sairam.school';
 const RELEASE_ID_RE = /^[a-z0-9][a-z0-9._-]{2,63}$/;
 
 function parseArgs(argv) {

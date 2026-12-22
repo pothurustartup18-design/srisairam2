@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { ClassRoom } from '../models/classRoom.model';
 import { User } from '../models/user.model';
 import { Student } from '../models/student.model';
+import { Attendance } from '../models/attendance.model';
 import { seedPermissionCatalog } from '../utils/permissionCatalogSeed';
 
 export const connectDB = async (): Promise<void> => {
@@ -67,6 +68,15 @@ export const connectDB = async (): Promise<void> => {
       }
     } catch (seedErr) {
       console.error('Error auto-seeding default classes:', seedErr);
+    }
+
+    // The attendance unique index became partial (admin registers without a class
+    // teacher). syncIndexes drops the old full unique index and builds the new ones;
+    // idempotent, and safe if the API and worker race on it.
+    try {
+      await Attendance.syncIndexes();
+    } catch (indexErr) {
+      console.error('Error syncing Attendance indexes:', indexErr);
     }
 
     // Auto-seed default superadmin user if not exists
