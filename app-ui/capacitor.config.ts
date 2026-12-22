@@ -12,8 +12,8 @@ const localHttp = process.env.CAPACITOR_LOCAL_HTTP === '1';
 const config: CapacitorConfig = {
   // Must match android/app/build.gradle applicationId; changing it would make
   // Android treat the app as a different app and strand existing installs.
-  appId: 'com.schoolhub.app',
-  appName: 'EduTrack',
+  appId: 'com.sairam.school',
+  appName: 'Sree Sairam School',
   webDir: 'dist',
   server: {
     androidScheme: 'https',

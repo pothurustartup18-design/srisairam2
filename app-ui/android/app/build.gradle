@@ -25,7 +25,7 @@ android {
     namespace = "com.schoolhub.app"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.schoolhub.app"
+        applicationId "com.sairam.school"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode versionProps.getProperty('VERSION_CODE') as Integer
